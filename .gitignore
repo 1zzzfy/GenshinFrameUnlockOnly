@@ -1,0 +1,15 @@
+# Build intermediates, test binaries, and local packaging workspaces
+/build/
+
+# Local release binaries; the packaged release ZIP is committed explicitly
+/dist/bin/
+/dist/GenshinFrameUnlockOnly-*/
+
+# Visual Studio user state
+*.user
+*.suo
+.vs/
+
+# Runtime configuration and logs copied from release binaries
+FrameUnlock.ini
+*.log
