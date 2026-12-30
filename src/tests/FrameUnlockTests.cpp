@@ -133,6 +133,14 @@ namespace
                               profile->setSyncCountSignatureLength) == 0,
               "SetSyncCount RVA and bytes match installed CN 7.3 executable");
 
+        const uint8_t* displayFog = RvaToFileData(
+            view, static_cast<size_t>(size.QuadPart), nt, profile->displayFogRva,
+            profile->displayFogSignatureLength);
+        Check(displayFog != nullptr &&
+                  std::memcmp(displayFog, profile->displayFogSignature,
+                              profile->displayFogSignatureLength) == 0,
+              "DisplayFog RVA and bytes match installed CN 7.3 executable");
+
         UnmapViewOfFile(view);
         CloseHandle(mapping);
         CloseHandle(file);
@@ -179,6 +187,8 @@ namespace
         const BOOL wroteFps = WritePrivateProfileStringW(L"Frame", L"Fps", L"222", iniPath.c_str());
         const BOOL wroteVsync =
             WritePrivateProfileStringW(L"Frame", L"DisableVSync", L"0", iniPath.c_str());
+        const BOOL wroteFog =
+            WritePrivateProfileStringW(L"Visual", L"DisableFog", L"1", iniPath.c_str());
         const BOOL wrotePath =
             WritePrivateProfileStringW(L"Game", L"Path", unicodePath, iniPath.c_str());
         const DWORD writeError = GetLastError();
@@ -188,14 +198,17 @@ namespace
         const int readFps = GetPrivateProfileIntW(L"Frame", L"Fps", 0, iniPath.c_str());
         const int readVsync =
             GetPrivateProfileIntW(L"Frame", L"DisableVSync", 1, iniPath.c_str());
+        const int readFog =
+            GetPrivateProfileIntW(L"Visual", L"DisableFog", 0, iniPath.c_str());
         const bool roundTrip =
-            wroteFps && wroteVsync && wrotePath && readFps == 222 &&
-            readVsync == 0 && std::wcscmp(readPath, unicodePath) == 0;
+            wroteFps && wroteVsync && wroteFog && wrotePath && readFps == 222 &&
+            readVsync == 0 && readFog == 1 && std::wcscmp(readPath, unicodePath) == 0;
         if (!roundTrip)
         {
-            std::printf("  write flags=%d/%d/%d error=%lu fps=%d vsync=%d pathMatch=%d\n",
-                        wroteFps, wroteVsync, wrotePath, writeError, readFps,
-                        readVsync, std::wcscmp(readPath, unicodePath) == 0);
+            std::printf("  write flags=%d/%d/%d/%d error=%lu fps=%d vsync=%d fog=%d "
+                        "pathMatch=%d\n",
+                        wroteFps, wroteVsync, wroteFog, wrotePath, writeError, readFps,
+                        readVsync, readFog, std::wcscmp(readPath, unicodePath) == 0);
             std::printf("  read path length=%zu expected length=%zu\n",
                         std::wcslen(readPath), std::wcslen(unicodePath));
         }
@@ -219,9 +232,10 @@ namespace
             PrintDiagnostic("adaptive file diagnostic", fileTargets.diagnostic);
         else
             std::printf("  adaptive targets: get=0x%08X set=0x%08X state=0x%08X "
-                        "change=0x%08X vsync=%d impl=0x%08X wrapper=0x%08X\n",
+                        "change=0x%08X fog=0x%08X vsync=%d impl=0x%08X wrapper=0x%08X\n",
                         fileTargets.getFrameRva, fileTargets.setFrameRva,
                         fileTargets.frameStateRva, fileTargets.changeFovRva,
+                        fileTargets.displayFogRva,
                         fileTargets.supportsVsync ? 1 : 0, fileTargets.syncImplRva,
                         fileTargets.syncWrapperRva);
         Check(fileOk, "adaptive resolver scans the CN 7.3 PE file");
@@ -232,10 +246,12 @@ namespace
               "adaptive resolver identifies the frame getter/setter and shared state");
         Check(fileOk &&
                   fileTargets.changeFovRva == 0x01514310u &&
+                  fileTargets.supportsFog &&
+                  fileTargets.displayFogRva == 0x0152A070u &&
                   fileTargets.supportsVsync &&
                   fileTargets.syncImplRva == 0x0131A9F0u &&
                   fileTargets.syncWrapperRva == 0x004E46C0u,
-              "adaptive resolver identifies ChangeFOV and the VSync wrapper chain");
+              "adaptive resolver identifies ChangeFOV, DisplayFog, and the VSync wrapper chain");
 
         // A loaded game image has section data at VirtualAddress, not at the
         // raw file offset. Build that layout in a private read/write buffer to
@@ -299,6 +315,8 @@ namespace
                   memoryTargets.getFrameRva == fileTargets.getFrameRva &&
                   memoryTargets.setFrameRva == fileTargets.setFrameRva &&
                   memoryTargets.changeFovRva == fileTargets.changeFovRva &&
+                  memoryTargets.supportsFog == fileTargets.supportsFog &&
+                  memoryTargets.displayFogRva == fileTargets.displayFogRva &&
                   memoryTargets.supportsVsync == fileTargets.supportsVsync &&
                   memoryTargets.syncImplRva == fileTargets.syncImplRva &&
                   memoryTargets.syncWrapperRva == fileTargets.syncWrapperRva,
@@ -312,14 +330,18 @@ namespace
                 std::memset(loaded + fileTargets.changeFovRva, 0xCC, 8);
             if (fileTargets.syncImplRva != 0)
                 std::memset(loaded + fileTargets.syncImplRva, 0xCC, 8);
+            if (fileTargets.displayFogRva != 0)
+                std::memset(loaded + fileTargets.displayFogRva, 0xCC, 8);
             frameunlock::AdaptiveTargets optionalTargets;
             const bool optionalOk =
                 frameunlock::ResolveAdaptiveFromMemory(loaded, optionalTargets);
             Check(optionalOk &&
                       optionalTargets.setFrameRva == fileTargets.setFrameRva &&
                       optionalTargets.changeFovRva == 0 &&
+                      !optionalTargets.supportsFog &&
+                      optionalTargets.displayFogRva == 0 &&
                       !optionalTargets.supportsVsync,
-                  "adaptive resolver keeps the frame hook when optional scheduler/VSync patterns change");
+                  "adaptive resolver keeps the frame hook when optional scheduler/VSync/fog patterns change");
         }
         if (loaded != nullptr)
             VirtualFree(loaded, 0, MEM_RELEASE);

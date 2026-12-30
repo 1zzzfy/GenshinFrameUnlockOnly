@@ -65,7 +65,7 @@ if errorlevel 1 (
     popd
     goto :build_failed
 )
-cl %COMMON% "%ROOT%\src\FrameUnlocker\main.cpp" /Fe:"%DIST%\FrameUnlocker.exe" /link /SUBSYSTEM:WINDOWS /MACHINE:X64 /MANIFEST:EMBED /MANIFESTUAC:"level='requireAdministrator' uiAccess='false'" user32.lib gdi32.lib d2d1.lib dwrite.lib dwmapi.lib ole32.lib resources.res
+cl %COMMON% "%ROOT%\src\FrameUnlocker\main.cpp" /Fe:"%DIST%\FrameUnlocker.exe" /link /SUBSYSTEM:WINDOWS /MACHINE:X64 /MANIFEST:EMBED /MANIFESTUAC:"level='requireAdministrator' uiAccess='false'" user32.lib gdi32.lib d2d1.lib dwrite.lib dwmapi.lib ole32.lib windowscodecs.lib resources.res
 if errorlevel 1 (
     popd
     goto :build_failed

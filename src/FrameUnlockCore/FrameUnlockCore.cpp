@@ -1,6 +1,7 @@
-// FrameUnlockCore: a deliberately small game-process plugin that only requests
-// the game's native target frame rate and VSync setting. It has no networking,
-// UI, account checks, renderer hooks, or anti-detection logic.
+// FrameUnlockCore: a deliberately small game-process plugin that requests the
+// game's native target frame rate and VSync setting and can suppress distant
+// terrain fog by clearing the first byte of a copy of the game's fog buffer.
+// It has no networking, UI, account checks, or anti-detection logic.
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -28,16 +29,21 @@
 namespace
 {
     using tChangeFov = void (WINAPI*)(void*, float);
+    using tDisplayFog = void (WINAPI*)(void*, void*);
     using tSetFrameCount = void (WINAPI*)(int32_t);
     using tSetSyncCount = void (WINAPI*)(int32_t);
 
     constexpr size_t kMaxPath = 32768;
+    constexpr size_t kFogPayloadSize = 404;
+    constexpr size_t kFogBufferSize = 420;
 
     HMODULE g_self = nullptr;
     std::atomic<bool> g_workerStarted{false};
     std::atomic<int> g_targetFps{frameunlock::kDefaultTargetFps};
     std::atomic<bool> g_disableVsync{true};
+    std::atomic<bool> g_disableFog{true};
     std::atomic<tChangeFov> g_originalChangeFov{nullptr};
+    std::atomic<tDisplayFog> g_originalDisplayFog{nullptr};
     // Trampolines used by the ChangeFOV callback. They call the unhooked game
     // functions directly; calls from the game's own code enter our detours.
     std::atomic<tSetFrameCount> g_callSetFrameCount{nullptr};
@@ -159,8 +165,11 @@ namespace
                                               frameunlock::kDefaultTargetFps, g_iniPath);
         const bool disableVsync = GetPrivateProfileIntW(L"Frame", L"DisableVSync", 1,
                                                         g_iniPath) != 0;
+        const bool disableFog = GetPrivateProfileIntW(L"Visual", L"DisableFog", 1,
+                                                      g_iniPath) != 0;
         g_targetFps.store(frameunlock::ClampTargetFps(fps), std::memory_order_relaxed);
         g_disableVsync.store(disableVsync, std::memory_order_relaxed);
+        g_disableFog.store(disableFog, std::memory_order_relaxed);
     }
 
     bool SignatureMatches(const uint8_t* imageBase, const frameunlock::GameProfile& profile,
@@ -192,10 +201,11 @@ namespace
         return true;
     }
 
-    bool ResolveTargets(void*& changeFovTarget, void*& setFrameTarget,
-                        void*& setSyncTarget)
+    bool ResolveTargets(void*& changeFovTarget, void*& displayFogTarget,
+                        void*& setFrameTarget, void*& setSyncTarget)
     {
         changeFovTarget = nullptr;
+        displayFogTarget = nullptr;
         setFrameTarget = nullptr;
         setSyncTarget = nullptr;
 
@@ -204,6 +214,7 @@ namespace
         // exports inside the dedicated TestTarget.exe instead of the game.
         HMODULE target = GetModuleHandleW(nullptr);
         changeFovTarget = reinterpret_cast<void*>(GetProcAddress(target, "TestChangeFOV"));
+        displayFogTarget = reinterpret_cast<void*>(GetProcAddress(target, "TestDisplayFog"));
         setFrameTarget = reinterpret_cast<void*>(GetProcAddress(target, "TestSetFrameCount"));
         setSyncTarget = reinterpret_cast<void*>(GetProcAddress(target, "TestSetSyncCount"));
         if (changeFovTarget == nullptr || setFrameTarget == nullptr || setSyncTarget == nullptr)
@@ -211,7 +222,8 @@ namespace
             LogLine(L"[ERROR] Test target exports are missing.");
             return false;
         }
-        LogLine(L"[TEST] Resolved mock exports in TestTarget.exe.");
+        LogLine(L"[TEST] Resolved mock exports in TestTarget.exe (DisplayFog=%ls).",
+                displayFogTarget != nullptr ? L"yes" : L"no");
         return true;
 #else
         const HMODULE module = GetModuleHandleW(nullptr);
@@ -278,10 +290,23 @@ namespace
                         imageBase + realSetterRva));
                     setSyncTarget = reinterpret_cast<void*>(const_cast<uint8_t*>(
                         imageBase + profile->setSyncCountRva));
+                    if (profile->displayFogRva != 0 &&
+                        SignatureMatches(imageBase, *profile, profile->displayFogRva,
+                                         profile->displayFogSignature,
+                                         profile->displayFogSignatureLength))
+                    {
+                        displayFogTarget = reinterpret_cast<void*>(const_cast<uint8_t*>(
+                            imageBase + profile->displayFogRva));
+                    }
                     LogLine(L"[INFO] Exact match: %ls (%ls), ChangeFOV=0x%08X, "
-                            L"SetFrameCount=0x%08X, SetSyncCount=0x%08X.",
+                            L"SetFrameCount=0x%08X, SetSyncCount=0x%08X, DisplayFog=0x%08X.",
                             profile->exeName, profile->edition, profile->changeFovRva,
-                            realSetterRva, profile->setSyncCountRva);
+                            realSetterRva, profile->setSyncCountRva, profile->displayFogRva);
+                    if (displayFogTarget == nullptr)
+                    {
+                        LogLine(L"[WARN] Exact DisplayFog signature did not match; "
+                                L"fog suppression is unavailable for this build.");
+                    }
                     return true;
                 }
                 LogLine(L"[WARN] Exact setter thunk could not be followed; "
@@ -326,11 +351,16 @@ namespace
             setSyncTarget = reinterpret_cast<void*>(const_cast<uint8_t*>(
                 imageBase + adaptive.syncWrapperRva));
         }
+        if (adaptive.supportsFog)
+        {
+            displayFogTarget = reinterpret_cast<void*>(const_cast<uint8_t*>(
+                imageBase + adaptive.displayFogRva));
+        }
 
         LogLine(L"[INFO] Adaptive match for %ls: GetFrameCount=0x%08X, "
-                L"SetFrameCount=0x%08X, ChangeFOV=0x%08X, FrameState=0x%08X.",
+                L"SetFrameCount=0x%08X, ChangeFOV=0x%08X, FrameState=0x%08X, DisplayFog=0x%08X.",
                 baseName, adaptive.getFrameRva, adaptive.setFrameRva,
-                adaptive.changeFovRva, adaptive.frameStateRva);
+                adaptive.changeFovRva, adaptive.frameStateRva, adaptive.displayFogRva);
         if (adaptive.supportsVsync)
         {
             LogLine(L"[INFO] Adaptive VSync entry: wrapper=0x%08X, implementation=0x%08X.",
@@ -340,6 +370,12 @@ namespace
         {
             LogLine(L"[WARN] Adaptive VSync resolution unavailable (%ls); "
                     L"FPS override remains active.", adaptive.vsyncDiagnostic.c_str());
+        }
+        if (!adaptive.supportsFog)
+        {
+            LogLine(L"[WARN] Adaptive fog resolution unavailable (%ls); "
+                    L"FPS and VSync remain active without fog suppression.",
+                    adaptive.fogDiagnostic.c_str());
         }
         return true;
 #endif
@@ -385,6 +421,27 @@ namespace
         original(self, fov);
     }
 
+    // The game passes a temporary 404-byte fog state followed by padding.
+    // Clear byte zero on a private, zero-padded copy and pass that copy to the
+    // original function. The caller's memory is never modified.
+    void WINAPI HookDisplayFog(void* self, void* fogBuffer)
+    {
+        const tDisplayFog original =
+            g_originalDisplayFog.load(std::memory_order_acquire);
+        if (original == nullptr)
+            return;
+
+        if (g_disableFog.load(std::memory_order_relaxed) && fogBuffer != nullptr)
+        {
+            alignas(16) std::uint8_t safeBuffer[kFogBufferSize] = {};
+            std::memcpy(safeBuffer, fogBuffer, kFogPayloadSize);
+            safeBuffer[0] = 0;
+            original(self, safeBuffer);
+            return;
+        }
+        original(self, fogBuffer);
+    }
+
     DWORD WINAPI Worker(LPVOID)
     {
         if (!InitializePaths())
@@ -396,13 +453,16 @@ namespace
         ReadSettings();
         const int targetFps = g_targetFps.load(std::memory_order_relaxed);
         const bool disableVsync = g_disableVsync.load(std::memory_order_relaxed);
-        LogLine(L"[INFO] Settings: TargetFps=%d, DisableVSync=%d.", targetFps,
-                disableVsync ? 1 : 0);
+        const bool disableFog = g_disableFog.load(std::memory_order_relaxed);
+        LogLine(L"[INFO] Settings: TargetFps=%d, DisableVSync=%d, DisableFog=%d.",
+                targetFps, disableVsync ? 1 : 0, disableFog ? 1 : 0);
 
         void* changeFovTarget = nullptr;
+        void* displayFogTarget = nullptr;
         void* setFrameTarget = nullptr;
         void* setSyncTarget = nullptr;
-        if (!ResolveTargets(changeFovTarget, setFrameTarget, setSyncTarget))
+        if (!ResolveTargets(changeFovTarget, displayFogTarget, setFrameTarget,
+                            setSyncTarget))
             return 1;
 
         const MH_STATUS initStatus = MH_Initialize();
@@ -459,6 +519,36 @@ namespace
             }
         }
 
+        // Fog suppression is optional. A failed hook creation must never take
+        // down the already-working FPS/VSync hooks.
+        void* fogTrampoline = nullptr;
+        if (displayFogTarget != nullptr)
+        {
+            const MH_STATUS fogCreateStatus = MH_CreateHook(
+                displayFogTarget, reinterpret_cast<LPVOID>(&HookDisplayFog),
+                &fogTrampoline);
+            if (fogCreateStatus == MH_OK && fogTrampoline != nullptr)
+            {
+                g_originalDisplayFog.store(reinterpret_cast<tDisplayFog>(fogTrampoline),
+                                           std::memory_order_release);
+            }
+            else
+            {
+                if (fogCreateStatus == MH_OK)
+                    MH_RemoveHook(displayFogTarget);
+                displayFogTarget = nullptr;
+                fogTrampoline = nullptr;
+                LogLine(L"[WARN] MH_CreateHook(DisplayFog) failed: %d; "
+                        L"continuing without fog suppression.",
+                        static_cast<int>(fogCreateStatus));
+            }
+        }
+        else if (disableFog)
+        {
+            LogLine(L"[WARN] DisableFog=1 was requested, but no compatible "
+                    L"DisplayFog entry was resolved. Fog remains unchanged.");
+        }
+
         // Publish the targets only after every piece is ready.
         g_callSetFrameCount.store(reinterpret_cast<tSetFrameCount>(setFrameTrampoline),
                                   std::memory_order_release);
@@ -487,10 +577,12 @@ namespace
             LogLine(L"[INFO] Initial override applied directly through setter trampolines.");
         }
 
-        LogLine(L"[OK] Ready. TargetFps=%d, DisableVSync=%d, setter hooks=%ls, scheduler hook=%ls.",
-                targetFps, disableVsync ? 1 : 0,
+        LogLine(L"[OK] Ready. TargetFps=%d, DisableVSync=%d, DisableFog=%d, "
+                L"setter hooks=%ls, scheduler hook=%ls, fog hook=%ls.",
+                targetFps, disableVsync ? 1 : 0, disableFog ? 1 : 0,
                 setSyncTarget != nullptr ? L"FPS+VSync" : L"FPS only",
-                changeFovTarget != nullptr ? L"yes" : L"no");
+                changeFovTarget != nullptr ? L"yes" : L"no",
+                fogTrampoline != nullptr ? L"yes" : L"no");
         return 0;
     }
 }

@@ -11,6 +11,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -59,7 +60,8 @@ int wmain(int argc, wchar_t** argv)
 {
     if (argc < 5)
     {
-        std::printf("usage: InjectSmokeTest.exe <TestTarget.exe> <test-dll> <workdir> <result>\n");
+        std::printf("usage: InjectSmokeTest.exe <TestTarget.exe> <test-dll> <workdir> <result> "
+                    "[--fog-off]\n");
         return 64;
     }
 
@@ -67,6 +69,7 @@ int wmain(int argc, wchar_t** argv)
     const std::wstring dllPath = argv[2];
     const std::wstring workDirectory = argv[3];
     const std::wstring resultPath = argv[4];
+    const bool expectFogSuppressed = argc < 6 || std::wcscmp(argv[5], L"--fog-off") != 0;
     DeleteFileW(resultPath.c_str());
 
     std::wstring commandLine = L"\"" + targetPath + L"\" \"" + resultPath + L"\"";
@@ -132,19 +135,39 @@ int wmain(int argc, wchar_t** argv)
     int targetFps = -1;
     int vsync = -1;
     int fovCalls = -1;
+    int fogCalls = -1;
+    int fogSuppressed = -1;
+    int fogInputMutated = -1;
     double lastFov = -1.0;
     const bool parsed =
         ReadIntField(result, "target_fps", targetFps) &&
         ReadIntField(result, "vsync", vsync) &&
         ReadIntField(result, "fov_calls", fovCalls) &&
-        ReadFloatField(result, "last_fov", lastFov);
+        ReadFloatField(result, "last_fov", lastFov) &&
+        ReadIntField(result, "fog_calls", fogCalls) &&
+        ReadIntField(result, "fog_suppressed", fogSuppressed) &&
+        ReadIntField(result, "fog_input_mutated", fogInputMutated);
 
-    std::printf("result: target_fps=%d vsync=%d fov_calls=%d last_fov=%.2f\n",
-                targetFps, vsync, fovCalls, lastFov);
+    std::printf("result: target_fps=%d vsync=%d fov_calls=%d last_fov=%.2f "
+                "fog_calls=%d fog_suppressed=%d fog_input_mutated=%d\n",
+                targetFps, vsync, fovCalls, lastFov, fogCalls, fogSuppressed,
+                fogInputMutated);
+    const int expectedFogSuppressed = expectFogSuppressed ? 150 : 0;
     const bool passed = parsed && targetFps == 144 && vsync == 0 &&
-                        fovCalls == 150 && std::fabs(lastFov - 59.0) < 0.01;
-    std::printf("%s\n", passed ? "PASS: hook applied 144 FPS / VSync off, "
-                                 "survived simulated resets, and preserved ChangeFOV"
-                               : "FAIL: unexpected hook result");
+                        fovCalls == 150 && std::fabs(lastFov - 59.0) < 0.01 &&
+                        fogCalls == 150 && fogSuppressed == expectedFogSuppressed &&
+                        fogInputMutated == 0;
+    if (passed)
+    {
+        std::printf(expectFogSuppressed
+                        ? "PASS: hook applied 144 FPS / VSync off, survived simulated resets, "
+                          "preserved ChangeFOV, and suppressed fog without mutating its input\n"
+                        : "PASS: fog-left-alone mode preserved all 150 DisplayFog calls without "
+                          "mutating the caller buffer\n");
+    }
+    else
+    {
+        std::printf("FAIL: unexpected hook result\n");
+    }
     return passed ? 0 : 1;
 }

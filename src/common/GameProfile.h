@@ -31,8 +31,9 @@ namespace frameunlock
         uint32_t timestamp;
         const char* sha256;
 
-        // Only the three native functions needed by the frame-override path.
-        // ChangeFOV is the hook anchor; the other two are called directly.
+        // ChangeFOV is the frame-update hook anchor; SetFrameCount and
+        // SetSyncCount are called directly. DisplayFog is the optional
+        // fog-suppression hook.
         uint32_t changeFovRva;
         const uint8_t* changeFovSignature;
         size_t changeFovSignatureLength;
@@ -44,6 +45,10 @@ namespace frameunlock
         uint32_t setSyncCountRva;
         const uint8_t* setSyncCountSignature;
         size_t setSyncCountSignatureLength;
+
+        uint32_t displayFogRva;
+        const uint8_t* displayFogSignature;
+        size_t displayFogSignatureLength;
     };
 
     // Verified against the installed CN 7.3 YuanShen.exe and the public
@@ -70,6 +75,10 @@ namespace frameunlock
         0x84, 0xE3, 0x00, 0x8B, 0xD3, 0x48, 0x8B, 0xC8, 0x48, 0x83,
         0xC4, 0x20, 0x5B, 0xE9
     };
+    inline constexpr uint8_t kDisplayFogSignature[] = {
+        0x0F, 0xB6, 0x02, 0x88, 0x01, 0x8B, 0x42, 0x04, 0x89, 0x41, 0x04, 0xF3,
+        0x0F, 0x10, 0x52, 0x14, 0xF3, 0x0F, 0x10, 0x4A, 0x10, 0xF3, 0x0F, 0x10
+    };
 
     inline constexpr GameProfile kGameProfiles[] = {
         {
@@ -87,6 +96,9 @@ namespace frameunlock
             0x004E46C0u,
             kSetSyncCountSignatureCn,
             sizeof(kSetSyncCountSignatureCn),
+            0x0152A070u,
+            kDisplayFogSignature,
+            sizeof(kDisplayFogSignature),
         },
         {
             L"GenshinImpact.exe",
@@ -103,6 +115,9 @@ namespace frameunlock
             0x004DB930u,
             kSetSyncCountSignatureOs,
             sizeof(kSetSyncCountSignatureOs),
+            0x01521EB0u,
+            kDisplayFogSignature,
+            sizeof(kDisplayFogSignature),
         },
     };
 

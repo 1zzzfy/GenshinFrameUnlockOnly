@@ -11,7 +11,7 @@ if not exist "%ROOT%\build\ui-preview" mkdir "%ROOT%\build\ui-preview"
 pushd "%ROOT%\build\ui-preview"
 rc /nologo /I "%ROOT%\src\FrameUnlocker" /fo resources.res "%ROOT%\src\FrameUnlocker\resources.rc"
 if errorlevel 1 exit /b 1
-cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 /DUNICODE /D_UNICODE /W4 "%ROOT%\src\FrameUnlocker\main.cpp" /Fe:"%ROOT%\build\ui-preview\FrameUnlockerPreview.exe" /link /SUBSYSTEM:WINDOWS /MACHINE:X64 /MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'" user32.lib gdi32.lib d2d1.lib dwrite.lib dwmapi.lib ole32.lib comdlg32.lib resources.res
+cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 /DUNICODE /D_UNICODE /W4 "%ROOT%\src\FrameUnlocker\main.cpp" /Fe:"%ROOT%\build\ui-preview\FrameUnlockerPreview.exe" /link /SUBSYSTEM:WINDOWS /MACHINE:X64 /MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'" user32.lib gdi32.lib d2d1.lib dwrite.lib dwmapi.lib ole32.lib windowscodecs.lib comdlg32.lib resources.res
 if errorlevel 1 exit /b 1
 popd
 echo Preview GUI ready: %ROOT%\build\ui-preview\FrameUnlockerPreview.exe

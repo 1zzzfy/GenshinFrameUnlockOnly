@@ -27,6 +27,7 @@ namespace frameunlock
     {
         bool ok = false;
         bool supportsVsync = false;
+        bool supportsFog = false;
 
         uint32_t getFrameRva = 0;
         uint32_t setFrameRva = 0;
@@ -36,10 +37,12 @@ namespace frameunlock
         uint32_t syncWrapperRva = 0;
 
         uint32_t changeFovRva = 0;
+        uint32_t displayFogRva = 0;
 
         std::wstring diagnostic;
         std::wstring schedulerDiagnostic;
         std::wstring vsyncDiagnostic;
+        std::wstring fogDiagnostic;
     };
 
     namespace adaptive_detail
@@ -349,6 +352,9 @@ namespace frameunlock
                 "40 53 48 83 EC 60 0F 29 74 24 50 48 8B D9 0F 28 F1 E8 ?? ?? ?? ?? "
                 "48 85 C0 0F 84 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B C8 48 8B 10 FF 92 "
                 "F8 00 00 00";
+            constexpr const char* kDisplayFogSignature =
+                "0F B6 02 88 01 8B 42 04 89 41 04 F3 0F 10 52 14 F3 0F 10 4A 10 "
+                "F3 0F 10";
             constexpr const char* kSetSyncImplSignature =
                 "48 83 EC 28 48 63 41 5C 4C 69 C0 B0 01 00 00 48 8B 41 40 41 39 54 "
                 "00 6C 74 ?? 41 89 54 00 6C 48 8B 01 FF 50 28";
@@ -358,10 +364,12 @@ namespace frameunlock
 
             Pattern framePair;
             Pattern changeFov;
+            Pattern displayFog;
             Pattern syncImpl;
             Pattern syncWrapper;
             if (!ParsePattern(kFramePairSignature, framePair) ||
                 !ParsePattern(kChangeFovSignature, changeFov) ||
+                !ParsePattern(kDisplayFogSignature, displayFog) ||
                 !ParsePattern(kSetSyncImplSignature, syncImpl) ||
                 !ParsePattern(kSetSyncWrapperSignature, syncWrapper))
             {
@@ -416,6 +424,22 @@ namespace frameunlock
                 targets.schedulerDiagnostic =
                     hits.empty() ? L"未找到可选的 ChangeFOV 调度入口"
                                  : L"可选的 ChangeFOV 调度入口不唯一";
+            }
+
+            // DisplayFog is independent of the frame limiter. Resolve it
+            // separately so a changed fog function never disables FPS/VSync,
+            // and a changed VSync function never prevents fog suppression.
+            FindPatternHits(image, displayFog, hits);
+            if (hits.size() == 1)
+            {
+                targets.displayFogRva = hits[0];
+                targets.supportsFog = true;
+            }
+            else
+            {
+                targets.fogDiagnostic =
+                    hits.empty() ? L"未找到显示雾气函数特征"
+                                 : L"显示雾气函数特征不唯一";
             }
 
             // VSync is valuable but optional if a future build recompiles its
